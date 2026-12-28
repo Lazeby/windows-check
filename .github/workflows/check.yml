@@ -69,7 +69,7 @@ jobs:
           whoami /priv | Select-String "SeBackup|SeRestore"
           if ("${{ matrix.part }}" -eq "tests") {
             $files = git ls-files | Where-Object { $_ -match '\.test\.[jt]sx?$' -and $_ -ne $env:VAULT }
-            bun test --isolate $files
+            bun test --isolate @files
           } else {
             bun test --isolate $env:VAULT -t $env:ONLY
           }
