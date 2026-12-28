@@ -25,9 +25,17 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-latest, windows-11-arm]
-        part: [code, tests, package] # each on its own machine, at the same time
+        part: [code, tests, vault-1, vault-2, vault-3, package] # each on its own machine, at the same time
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
+    env:
+      # The vault runner's tests start git thousands of times, slow on Windows: three machines share them by name, and
+      # the third takes whatever the first two do not.
+      VAULT: src/main/state/runners/vault.test.ts
+      ONLY: >-
+        ${{ matrix.part == 'vault-1' && '^vault runner: remove, delete, leave'
+        || matrix.part == 'vault-2' && '^vault runner: a '
+        || '^(?!vault runner: (a |remove, delete, leave))' }}
     steps:
       - name: Fetch from Codeberg
         working-directory: .
@@ -48,7 +56,19 @@ jobs:
       - { id: lint, if: "!cancelled() && matrix.part == 'code'", continue-on-error: true, run: bun run lint }
       - { id: types, if: "!cancelled() && matrix.part == 'code'", continue-on-error: true, run: bun run typecheck }
       - { id: format, if: "!cancelled() && matrix.part == 'code'", continue-on-error: true, run: bunx prettier --check . }
-      - { id: tests, if: "!cancelled() && matrix.part == 'tests'", continue-on-error: true, run: bun run test }
+      - name: Tests
+        id: tests
+        if: "!cancelled() && (matrix.part == 'tests' || startsWith(matrix.part, 'vault'))"
+        continue-on-error: true
+        env: # the work disk, much faster than the system's
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+        run: |
+          if [[ "${{ matrix.part }}" == tests ]]; then
+            bun test --isolate $(git ls-files | grep -E '\.test\.[jt]sx?$' | grep -vF "$VAULT")
+          else
+            bun test --isolate "$VAULT" -t "$ONLY"
+          fi
       - { id: build, if: "!cancelled() && matrix.part == 'package'", continue-on-error: true, run: "bun run build:win && ls -lh dist" }
 
       - name: Start the packaged app
