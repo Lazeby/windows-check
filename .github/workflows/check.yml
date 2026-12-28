@@ -1,0 +1,110 @@
+name: check
+run-name: ${{ inputs.ref }}
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch or tag of codeberg.org/Lazeby/lazeby
+        default: windows
+      installer:
+        description: Attach the installer (anyone signed in to GitHub can download it)
+        type: boolean
+        default: false
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+    working-directory: lazeby
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - name: Fetch from Codeberg
+        working-directory: .
+        env:
+          REF: ${{ inputs.ref }}
+        run: |
+          git clone --depth 1 --branch "$REF" https://codeberg.org/Lazeby/lazeby.git lazeby
+          git -C lazeby log -1 --format='%h %s'
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: lazeby/.nvmrc
+      - name: Install
+        run: |
+          npm install -g bun@1.4.4
+          bun install --frozen-lockfile
+
+      # Each check runs even when the one before failed, so that one run shows every failure. The last step decides.
+      - { id: lint, if: "!cancelled()", continue-on-error: true, run: bun run lint }
+      - { id: types, if: "!cancelled()", continue-on-error: true, run: bun run typecheck }
+      - { id: format, if: "!cancelled()", continue-on-error: true, run: bunx prettier --check . }
+      - { id: tests, if: "!cancelled()", continue-on-error: true, run: bun run test }
+      - { id: build, if: "!cancelled()", continue-on-error: true, run: "bun run build:win && ls -lh dist" }
+
+      - name: Start the packaged app
+        id: start
+        if: "!cancelled()"
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $shots = New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/shots"
+          $exe = Get-ChildItem dist/*unpacked/lazeby.exe | Select-Object -First 1
+          if (-not $exe) { throw "no packaged app to start" }
+          $bad = @()
+          foreach ($mode in "onboarding", "browser") {
+            $data = Join-Path $env:RUNNER_TEMP "profile-$mode"
+            New-Item -ItemType Directory -Force "$data/datastore" | Out-Null
+            if ($mode -eq "browser") {
+              '{"onboarding_version_completed":"v0"}' | Set-Content "$data/datastore/settings.json"
+            }
+            $app = Start-Process $exe.FullName "--user-data-dir=`"$data`"" -PassThru `
+              -RedirectStandardOutput "$shots/$mode.out.txt" -RedirectStandardError "$shots/$mode.err.txt"
+            Start-Sleep 30
+            $area = [System.Windows.Forms.SystemInformation]::VirtualScreen
+            $image = New-Object System.Drawing.Bitmap $area.Width, $area.Height
+            [System.Drawing.Graphics]::FromImage($image).CopyFromScreen($area.Location, [System.Drawing.Point]::Empty, $area.Size)
+            $image.Save("$shots/$mode.png")
+            $app.Refresh()
+            if ($app.HasExited) { $bad += "${mode}: ended by itself, exit code $($app.ExitCode)" }
+            else { "${mode}: running, window '$($app.MainWindowTitle)'" }
+            taskkill /F /T /PID $app.Id 2>&1 | Out-Null
+            Get-Content "$shots/$mode.out.txt", "$shots/$mode.err.txt" -Tail 60
+          }
+          if ($bad) { throw ($bad -join "; ") }
+          exit 0
+
+      - uses: actions/upload-artifact@v7
+        if: "!cancelled()"
+        with:
+          name: screenshots-${{ matrix.os }}
+          path: ${{ runner.temp }}/shots
+          retention-days: 14
+      - uses: actions/upload-artifact@v7
+        if: "!cancelled() && inputs.installer"
+        with:
+          name: installer-${{ matrix.os }}
+          path: lazeby/dist/*-setup.exe
+          retention-days: 3
+
+      - name: Verdict
+        if: "!cancelled()"
+        env:
+          RESULTS: |
+            lint ${{ steps.lint.outcome }}
+            types ${{ steps.types.outcome }}
+            format ${{ steps.format.outcome }}
+            tests ${{ steps.tests.outcome }}
+            build ${{ steps.build.outcome }}
+            start ${{ steps.start.outcome }}
+        run: |
+          echo "$RESULTS" | tee -a "$GITHUB_STEP_SUMMARY"
+          ! grep -qE 'failure|skipped' <<<"$RESULTS"
