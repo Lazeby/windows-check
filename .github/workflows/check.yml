@@ -63,12 +63,17 @@ jobs:
         env: # the work disk, much faster than the system's
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
+        # Not in Git's bash: it turns on an administrator's backup rights, and then no file refuses to be read.
+        shell: pwsh
         run: |
-          if [[ "${{ matrix.part }}" == tests ]]; then
-            bun test --isolate $(git ls-files | grep -E '\.test\.[jt]sx?$' | grep -vF "$VAULT")
-          else
-            bun test --isolate "$VAULT" -t "$ONLY"
-          fi
+          whoami /priv | Select-String "SeBackup|SeRestore"
+          if ("${{ matrix.part }}" -eq "tests") {
+            $files = git ls-files | Where-Object { $_ -match '\.test\.[jt]sx?$' -and $_ -ne $env:VAULT }
+            bun test --isolate $files
+          } else {
+            bun test --isolate $env:VAULT -t $env:ONLY
+          }
+          exit $LASTEXITCODE
       - { id: build, if: "!cancelled() && matrix.part == 'package'", continue-on-error: true, run: "bun run build:win && ls -lh dist" }
 
       - name: Start the packaged app
