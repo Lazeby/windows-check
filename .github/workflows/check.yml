@@ -10,6 +10,19 @@ on:
         description: Attach the installer (anyone signed in to GitHub can download it)
         type: boolean
         default: false
+      run:
+        description: What to run
+        type: choice
+        options: [all, checks, drive]
+        default: all
+      drive_on:
+        description: Where Lazeby is driven
+        type: choice
+        options: [windows-latest, windows-11-arm, macos-latest]
+        default: windows-latest
+      only:
+        description: Drive only the checks whose name contains this
+        default: ""
 
 permissions: {}
 
@@ -21,6 +34,7 @@ defaults:
 jobs:
   check:
     name: ${{ matrix.part }} (${{ matrix.os }})
+    if: inputs.run != 'drive'
     strategy:
       fail-fast: false
       matrix:
@@ -138,3 +152,35 @@ jobs:
         run: |
           echo "$RESULTS" | tee -a "$GITHUB_STEP_SUMMARY"
           ! grep -q failure <<<"$RESULTS"
+
+  # Clicks through the built app and reads its windows (scripts/behaviour-check.ts), shared by six machines.
+  drive:
+    name: drive-${{ matrix.part }} (${{ inputs.drive_on }})
+    if: inputs.run != 'checks'
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(inputs.only == '' && '[1, 2, 3, 4, 5, 6]' || '[1]') }}
+    runs-on: ${{ inputs.drive_on }}
+    timeout-minutes: 60
+    steps:
+      - name: Fetch from Codeberg
+        working-directory: .
+        env:
+          REF: ${{ inputs.ref }}
+        run: git clone --depth 1 --branch "$REF" https://codeberg.org/Lazeby/lazeby.git lazeby
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: lazeby/.nvmrc
+      - name: Install and build
+        run: |
+          npm install -g bun@1.4.4
+          bun install --frozen-lockfile
+          bun run blocker:lists
+          bunx electron-vite build
+      - name: Drive
+        env:
+          ONLY: ${{ inputs.only }}
+        run: |
+          if [[ -n "$ONLY" ]]; then bun scripts/behaviour-check.ts --only "$ONLY"
+          else bun scripts/behaviour-check.ts --part ${{ matrix.part }}/6; fi
